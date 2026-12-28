@@ -1,0 +1,10 @@
+/* AutoDoc project logo */
+.wy-side-nav-search img, img.logo, img.rightlogo, img.sidebar-logo, .navbar-brand img, .md-logo img {
+    display: block !important;
+    margin: 0 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    border-radius: 0px !important;
+}
+.wy-side-nav-search { padding-top: 10px !important; padding-bottom: 10px !important; }

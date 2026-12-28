@@ -1,0 +1,18 @@
+{
+  "generated_at": "2026-12-27 18:23:56",
+  "theme": "sphinx_rtd_theme",
+  "customizations": {
+    "footer_copyright": "1",
+    "footer_credit": "0",
+    "footer_year": "2026",
+    "footer_owner": "PHYTEC",
+    "dark_enable": "1",
+    "code_copy": "1",
+    "code_commands": "0",
+    "code_wrap": "1",
+    "animations_enable": "1",
+    "animations_speed": "normal",
+    "animations_sidebar_hover": "1",
+    "page_width_width": "100%"
+  }
+}

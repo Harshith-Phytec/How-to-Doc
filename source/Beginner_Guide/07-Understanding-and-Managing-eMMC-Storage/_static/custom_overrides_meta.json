@@ -1,0 +1,19 @@
+{
+  "generated_at": "2026-12-24 17:29:00",
+  "theme": "sphinx_rtd_theme",
+  "customizations": {
+    "footer_copyright": "1",
+    "footer_credit": "0",
+    "footer_year": "",
+    "footer_owner": "",
+    "page_width_width": "100%",
+    "code_copy": "1",
+    "code_commands": "0",
+    "code_wrap": "1",
+    "hideable_sidebar": "1",
+    "hideable_toggle_shape": "rounded",
+    "hideable_toggle_size": "34",
+    "hideable_toggle_color": "#ffffff",
+    "dark_enable": "1"
+  }
+}

@@ -1,0 +1,23 @@
+body span.adfmt-bx173a5e{font-weight:700!important;color:#173a5e!important;}
+body span.adfmt-bx246a8d{font-weight:700!important;color:#246a8d!important;}
+body span.adfmt-ix{font-style:italic!important;}
+body span.adfmt-x233746{color:#233746!important;}
+@media screen {
+  html.spx-dark body span[class*="adfmt-"],
+  html[data-theme="dark"] body span[class*="adfmt-"],
+  body[data-theme="dark"] span[class*="adfmt-"] {
+    color: inherit !important;
+  }
+}
+@media screen and (prefers-color-scheme: dark) {
+  html:where(:not(.spx-light)) body[data-theme="auto"] span[class*="adfmt-"] {
+    color: inherit !important;
+  }
+}
+html body :is(a, nav, .wy-menu-vertical, .wy-breadcrumbs, .sphinxsidebar,
+    .sidebar-tree, .bd-sidebar, .md-sidebar, .admonition-title) span[class*="adfmt-"] {
+  color: inherit !important;
+  font-weight: inherit !important;
+  font-style: inherit !important;
+  text-decoration: inherit !important;
+}

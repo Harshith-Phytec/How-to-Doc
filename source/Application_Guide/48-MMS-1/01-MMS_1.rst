@@ -1,0 +1,536 @@
+.. START:section:0:1
+
+Full Developer Documentation — Top to Bottom
+============================================
+
+.. END:section:0:1
+
+Node 0x0006 — PT100 (raw-ADC divider) temperature + DRV8825 stepper motor + ILD213T proximity/RPM sensor, on a custom CoAP-over-RAIL protocol stack
+
+Document generated: 2026-07-24  |  Verified directly against current project source, including all motor-control and proximity-filtering changes made in this session
+
+.. START:section:0:2
+
+1. Overview & Project Identity
+==============================
+
+.. END:section:0:2
+
+mms_1 is node address 0x0006 in a star-topology wireless sensor/actuator network built on the EFR32FG28, communicating with hub_node (0x0001) over a custom CoAP-over-RAIL protocol shared with every sibling project in this workspace. It combines three independent hardware subsystems on one board: a PT100 RTD temperature sensor read through a plain resistor divider and the chip’s internal ADC (no dedicated RTD chip), a DRV8825 stepper-motor driver, and an ILD213T inductive proximity sensor used to measure shaft RPM. The project was bootstrapped from Silicon Labs’ stock "RAIL - SoC Simple TRX" sample; its readme.md is still the unedited sample boilerplate and should not be used as a reference for this project’s actual behavior.
+
+.. START:table:0:2:1
+
+.. csv-table::
+   :header: "Property", "Value"
+   :align: center
+   :class: align-center
+
+   "Node address", "0x0006"
+   "Hub address", "0x0001"
+   "PAN ID", "0xAB12"
+   "MCU / Part", "EFR32FG28B322F1024IM48 (48-pin QFN)"
+   "Board", "None (custom carrier board)"
+   "HFXO frequency (clock_manager config)", "39 MHz — NOT 38.4 MHz, see Section 3.3"
+   "Toolchain / SDK", "GNU ARM 12.2.1, Simplicity SDK 2025.6.3"
+   "CLI commands", "info, send, receive <0/1>, adc (custom)"
+
+.. END:table:0:2:1
+
+Sibling node-address map (for context): 0x0001=hub_node, 0x0002=ems_rail, 0x0003=sample_bme680_2, 0x0004=senser_node (also sht4x_rail — unresolved collision), 0x0005=node_2_mms, 0x0006=mms_1 (this project).
+
+.. START:section:0:3
+
+2. PT100 Temperature Sensing
+============================
+
+.. END:section:0:3
+
+Unlike sibling project senser_node (which uses a dedicated MAX31865 RTD-to-digital chip), mms_1 reads its PT100 through a plain resistor divider and the EFR32’s own internal IADC — a deliberately simpler, cheaper approach ported from a user-supplied STM32 HAL reference.
+
+2.1 Hardware & pin
+------------------
+
+.. START:table:0:3:2
+
+.. csv-table::
+   :header: "Parameter", "Value"
+   :align: center
+   :class: align-center
+
+   "ADC input pin", "PA8"
+   "Reference", "VDD-referenced (ratiometric)"
+   "Divider topology", "VDD → R_FIXED (145 Ω) → [PA8 tap] → PT100 → GND"
+   "PT100 nominal resistance (R0)", "100 Ω"
+   "PT100 temperature coefficient (ALPHA)", "0.00385"
+   "Averaging", "16 samples per reading (ADC_SAMPLE_COUNT)"
+
+.. END:table:0:3:2
+
+2.2 Temperature formula
+-----------------------
+
+Ratiometric — uses the IADC’s own live reference-voltage reading rather than a hardcoded supply voltage, since the divider and ADC share the same VDD rail:
+
+| voltage = adc_mv / 1000
+| vref    = vref_mv / 1000
+| R_pt100 = R_FIXED * voltage / (vref - voltage)
+| T (°C)  = (R_pt100 - R0) / (R0 * ALPHA)
+
+The 16-sample averaging exists because a floating/marginal high-impedance PA8 input is susceptible to radio-TX-burst and digital-switching noise — this mirrors the original STM32 reference’s own ADC_ReadAveraged() helper.
+
+2.3 The IADC ABUS gotcha (important EFR32-specific hardware lesson)
+-------------------------------------------------------------------
+
+IADC0’s GPIO inputs are routed through the shared Analog Bus (ABUS) — the same mechanism ACMP/VDAC use. The SDK’s own em_iadc.c driver does NOT configure GPIO->ABUSALLOC itself. Without manually setting it, the pin is never actually connected to the ADC, and conversions silently read ~0 regardless of the real external voltage — with no error indication, looking exactly like a wiring fault.
+
+Fix applied in adc_init():
+
+.. START:list:0:3:10
+
+.. LIST_META: {"type": "definition", "head": "", "items": ["GPIO->ABUSALLOC = (GPIO->ABUSALLOC & ~_GPIO_ABUSALLOC_MASK) :: | GPIO_ABUSALLOC_AEVEN0_ADC0 | GPIO_ABUSALLOC_AEVEN1_ADC0 | GPIO_ABUSALLOC_AODD0_ADC0 | GPIO_ABUSALLOC_AODD1_ADC0;"]}
+
+GPIO->ABUSALLOC = (GPIO->ABUSALLOC & ~_GPIO_ABUSALLOC_MASK)
+                  | GPIO_ABUSALLOC_AEVEN0_ADC0
+                  | GPIO_ABUSALLOC_AEVEN1_ADC0
+                  | GPIO_ABUSALLOC_AODD0_ADC0
+                  | GPIO_ABUSALLOC_AODD1_ADC0;
+
+.. END:list:0:3:10
+
+PA8 is an even-numbered pin, so it uses the AEVEN0/AEVEN1 slots; the AODD0/AODD1 slots are allocated too since nothing else on this chip uses ACMP/VDAC, so it is harmless to reserve them as well.
+
+2.4 Self-test channel (software/wiring fault isolation)
+-------------------------------------------------------
+
+A second internal-supply channel (the chip’s Avdd/4 monitor) is read independently of any external wiring, exposed via the custom "adc" CLI command. Because this channel bypasses the ABUS/external-pin path entirely, comparing its reading against the PA8 reading cleanly splits any fault into "software/configuration" (both channels wrong) versus "external wiring" (only PA8 wrong, self-test reads sane) — a reusable diagnostic technique for any future EFR32 IADC bring-up.
+
+2.5 Fault detection
+-------------------
+
+.. START:table:0:3:15
+
+.. csv-table::
+   :header: "Check", "Threshold", "Rationale"
+   :align: center
+   :class: align-center
+
+   "Near-full-scale raw ADC code", "raw ≥ 3500 / 4095", "A healthy divider reading for this R_FIXED/PT100 pair sits well under half of full-scale (ratio ≈0.4–0.5 even up to a couple hundred °C). A code this close to full-scale means the tap is floating up toward VDD — almost always an open/disconnected PT100 leg. At that point the formula’s (vref − voltage) denominator approaches 0, turning ordinary ADC noise into huge, meaningless temperature swings."
+   "Implausible computed temperature", "T < −50 °C or T > 300 °C", "Catches the same loose/intermittent-connection symptom landing on the low side of the divider instead — e.g. an observed raw=282 computing to an impossible −231.97 °C, which the raw-code threshold alone would not catch."
+
+.. END:table:0:3:15
+
+Either condition sets the transmitted fault byte to MMS1_FAULT_OPEN_CIRCUIT (0x01) and the reading is logged as untrustworthy rather than sent as a real temperature; hub_node prints "reading not trustworthy" for this case instead of a fabricated value.
+
+.. START:section:0:4
+
+3. DRV8825 Stepper Motor Control
+================================
+
+.. END:section:0:4
+
+3.1 Pins
+--------
+
+.. START:table:0:4:1
+
+.. csv-table::
+   :header: "Signal", "Pin"
+   :align: center
+   :class: align-center
+
+   "STEP", "PD1"
+   "DIR", "PD0"
+
+.. END:table:0:4:1
+
+DIR low = clockwise (DRV8825_DIR_CW), DIR high = counter-clockwise (DRV8825_DIR_CCW).
+
+3.2 Pin-selection history (bring-up lesson)
+-------------------------------------------
+
+PD0/PD1 were not the first choice. PB11/PB12 were tried first and don’t physically exist as pads on this chip’s package — confirmed by a multimeter reading a floating ~0.56–0.61 V (not a clean 0 V/VDD swing) rather than a real driven signal. PD0/PD1 were confirmed to genuinely exist on both the QFN48 and QFN68 packages and were adopted as the final, working pins.
+
+Documentation inconsistency found: app_init.c still carries a stale comment reading "Initialize DRV8825 stepper motor driver (STEP=PB11, DIR=PB12)" — left over from the earlier, abandoned pin choice. The actual pins in force are PD1 (STEP) / PD0 (DIR) as declared in drv8825.h; the app_init.c comment should be corrected to avoid misleading a future reader.
+
+3.3 Power / current-limit hardware setup (user-confirmed, 2026-07-23)
+---------------------------------------------------------------------
+
+.. START:table:0:4:7
+
+.. csv-table::
+   :header: "Supply", "Value"
+   :align: center
+   :class: align-center
+
+   "VMOT (motor supply)", "12 V"
+   "VDD (logic supply)", "3.3 V"
+   "VREF (current-limit potentiometer)", "0.85 V"
+
+.. END:table:0:4:7
+
+VREF is set purely on the DRV8825 carrier board’s onboard potentiometer — an analog, not GPIO-controlled, setting — and determines the coil current limit via the board’s current-sense resistors per the DRV8825 datasheet: Imax = VREF / (8 × Rsense). Nothing in this firmware reads or writes VREF.
+
+3.4 Step-pulse timing — DWT cycle-counter delay (current implementation)
+------------------------------------------------------------------------
+
+The driver’s STEP pulse timing is generated by a cycle-accurate microsecond delay built on the Cortex-M33’s DWT (Data Watchpoint and Trace) cycle counter, scaled against the live SystemCoreClock:
+
+| static void dwt_delay_init(void) {
+|     CoreDebug->DEMCR \|= CoreDebug_DEMCR_TRCENA_Msk;
+|     DWT->CYCCNT = 0U;
+|     DWT->CTRL  \|= DWT_CTRL_CYCCNTENA_Msk;
+| }
+| static void delay_us(uint32_t us) {
+|     uint32_t start  = DWT->CYCCNT;
+|     uint32_t cycles = (SystemCoreClock / 1000000U) * us;
+|     while ((uint32_t)(DWT->CYCCNT - start) < cycles) {
+|         // busy-wait; unsigned subtraction handles CYCCNT wraparound
+|     }
+| }
+
+Why this replaced an older NOP-loop delay:
+
+“The old approach was "80 NOPs ≈ 2.1 µs at assumed 38.4 MHz HFXO," which was silently wrong on two counts: this project’s clock_manager actually configures HFXO at 39 MHz (config/sl_clock_manager_oscillator_config.h), not 38.4 MHz — and a NOP for-loop’s real cycles/iteration depends on compiler codegen, not just a hand-written comment’s guess. Measuring elapsed cycles directly against the live SystemCoreClock (the same technique proven Arduino DRV8825 drivers use, measuring micros()) removes both sources of drift.”
+
+3.5 Blocking APIs (fixed step-count moves)
+------------------------------------------
+
+.. START:table:0:4:15
+
+.. csv-table::
+   :header: "Function", "Behavior"
+   :align: center
+   :class: align-center
+
+   "drv8825_step()", "One STEP pulse: set high, delay_us(2) [""DRV8825 STEP high pulse min = 1.9 µs""], clear, delay_us(DRV8825_STEP_PERIOD_US)."
+   "drv8825_move_steps(steps, dir)", "Sets direction, then loops drv8825_step() the given number of times. Blocks the caller for the entire move duration."
+   "drv8825_move_steps_speed(steps, dir, period_us)", "Same as above but with a runtime-specified inter-step period instead of the compile-time default."
+
+.. END:table:0:4:15
+
+Default DRV8825_STEP_PERIOD_US = 2000 µs (~500 steps/s, "suitable for NEMA 17" per the code comment) when no runtime period is given.
+
+3.6 Non-blocking continuous-run API (used for remote speed control)
+-------------------------------------------------------------------
+
+Because a fixed-count blocking move ties up the main loop — and therefore the radio — for its entire duration, and because the hub’s "run continuously until told to stop" use case doesn’t fit a fixed step count at all, a separate non-blocking API drives the motor indefinitely:
+
+| void drv8825_start_continuous(drv8825_dir_t dir, uint32_t period_us);
+| void drv8825_stop_continuous(void);
+| void drv8825_service(void);
+
+.. START:table:0:4:20
+
+.. csv-table::
+   :header: "Function", "Behavior"
+   :align: center
+   :class: align-center
+
+   "drv8825_start_continuous()", "Initializes DWT if needed, sets direction, stores period_us, snapshots the current cycle count, sets the internal running flag."
+   "drv8825_stop_continuous()", "Clears the running flag only — direction reset to a known state is handled by the caller (see Section 6), not by this function itself."
+   "drv8825_service()", "Must be polled every main-loop tick. If not running, returns immediately. Otherwise, only once period_us worth of CPU cycles have elapsed since the last step does it fire exactly one STEP pulse (and only ever blocks for that ~2 µs pulse, never for period_us) — so it can never stall the radio/protocol stack, unlike the blocking APIs above."
+
+.. END:table:0:4:20
+
+3.7 Current motor2 speed levels (as sent from hub_node, decoded in process_pending_cmd())
+-----------------------------------------------------------------------------------------
+
+.. START:table:0:4:22
+
+.. csv-table::
+   :header: "dir value", "Label", "period_us", "Direction", "Approx. rate"
+   :align: center
+   :class: align-center
+
+   "0", "STOP", "— (0)", "—", "Stops; DIR explicitly reset to CW"
+   "1", "SLOW", "3333", "CW", "~300 steps/s"
+   "2", "MEDIUM", "1250", "CW", "~800 steps/s"
+   "3", "FAST", "800", "CW", "~1250 steps/s"
+   "4", "REVERSE", "1250 (medium period)", "CCW", "~800 steps/s, reverse"
+
+.. END:table:0:4:22
+
+| switch (cmd_data->dir) {
+|   case 1U: period_us = 3333U; break;                    // slow   (~300 steps/s)
+|   case 2U: period_us = 1250U; break;                    // medium (~800 steps/s)
+|   case 3U: period_us = 800U;  break;                    // fast   (~1250 steps/s)
+|   case 4U: period_us = 1250U; run_dir = DRV8825_DIR_CCW; break; // reverse
+|   default: period_us = 0U;    break;                    // stop
+| }
+
+When period_us > 0, drv8825_start_continuous(run_dir, period_us) is called — the motor runs indefinitely (serviced every tick by drv8825_service()) until replaced by another speed command or an explicit stop; this is a deliberate design choice so the motor "doesn’t stop itself after one revolution the way a fixed 200-step move would." On stop, drv8825_stop_continuous() is paired with an explicit reset of DIR back to CW — without that reset, DIR would silently keep whatever level the last non-stop command left it at (e.g. still HIGH after a "reverse" command), which would be confusing to probe on a scope/multimeter afterward.
+
+These speed values reflect several rounds of live hardware tuning in this session: the original defaults stalled the motor at "fast," and were revised down to the steps/sec targets shown above after bench testing.
+
+.. START:section:0:5
+
+4. RPM / Proximity Sensing (ILD213T)
+====================================
+
+.. END:section:0:5
+
+4.1 Hardware & pin
+------------------
+
+.. START:table:0:5:1
+
+.. csv-table::
+   :header: "Parameter", "Value"
+   :align: center
+   :class: align-center
+
+   "Sensor", "ILD213T inductive proximity sensor"
+   "Output type", "NPN open-collector, external 3.3 kΩ pull-up to 3.3 V"
+   "Idle / active state", "Idles HIGH; pulses LOW when a target passes"
+   "Pin", "PA6"
+   "Trigger edge", "Falling edge"
+   "Pulses per revolution", "1 (default, overridable)"
+
+.. END:table:0:5:1
+
+PA6 was chosen because it’s free — no debug/LCD conflict on this chip, and not used by anything else in this project. A documentation inconsistency was found: proximity.c’s own file-header comment says "on the GPIO pin freed up from the debug console (PB02, see proximity.h)" — this is stale; the actual pin, confirmed both in proximity.h and the interrupt configuration, is PA6, not PB02.
+
+4.2 Debounce (contact-bounce / general noise rejection)
+-------------------------------------------------------
+
+A 2 ms minimum-time-since-last-pulse debounce, implemented via sleeptimer tick deltas inside the interrupt handler:
+
+| uint32_t now = sl_sleeptimer_get_tick_count();
+| uint32_t debounce_ticks = sl_sleeptimer_ms_to_tick(PROX_DEBOUNCE_MS);  // 2 ms
+| if ((now - s_last_pulse_tick) < debounce_ticks) return;  // bounce — ignore
+
+2 ms is described in the code comment as "well under the shortest plausible inter-pulse period for any shaft speed this sensor would realistically see."
+
+4.3 Glitch-confirmation (added this session — fights DRV8825 electrical noise)
+------------------------------------------------------------------------------
+
+While the debounce above rejects rapid re-triggers close to an already-accepted pulse, it does not reject an isolated noise spike that happens to land more than 2 ms after the last one. This was diagnosed as the cause of "random" RPM readings that only appeared while the motor was actively spinning:
+
+“How long a falling edge must stay low before it's trusted as a real target (not electrical noise). Only matters while the DRV8825 is energized: its VREF current-chopping (and the STEP edges themselves) couple noise onto this high-impedance open-collector line, and those spikes are microseconds wide - far shorter than a real target's dwell time - but they can land more than PROX_DEBOUNCE_MS apart from each other, so the debounce-since-last-pulse check alone doesn't catch them.”
+
+Fix: after debounce passes, wait 20 µs (PROX_GLITCH_CONFIRM_US) and re-check the pin — a real target holds the line low far longer than this; an EMI glitch from the DRV8825’s current-chopping does not:
+
+| glitch_confirm_delay_us(PROX_GLITCH_CONFIRM_US);   // wait 20us
+| sl_gpio_get_pin_input(&gpio, &pin_high);
+| if (pin_high) return;   // already bounced back HIGH - noise glitch, not a real target
+| s_last_pulse_tick = now;
+| s_pulse_count++;
+
+The 20 µs settle-time delay reuses the same DWT-cycle-counter busy-wait technique as the DRV8825 driver’s own delay_us() (Section 3.4), implemented as a small self-contained copy local to proximity.c rather than shared across files.
+
+.. START:note:0:5:13
+
+.. note::
+
+   if random RPM values persist even with this firmware mitigation, the underlying fix is on the hardware side — keep the sensor wire away from (or twisted away from) the motor power wiring, add a small RC filter (e.g. 100 nF from PA6 to GND right at the sensor), and ensure sensor/motor grounds meet at a single star point rather than daisy-chained.
+
+.. END:note:0:5:13
+
+4.4 Pulse counting and RPM conversion
+-------------------------------------
+
+| // Atomically read and reset the accumulated pulse count (IRQ-disabled):
+| uint32_t proximity_take_pulse_count(void);
+
+| // rpm = (pulse_count * 60000) / (elapsed_ms * PROX_PULSES_PER_REV)
+| uint32_t proximity_pulses_to_rpm(uint32_t pulse_count, uint32_t elapsed_ms);
+
+Returns 0 if elapsed_ms is 0 or PROX_PULSES_PER_REV is 0. Note that holding the sensor at a static voltage (e.g. bench-testing with a fixed supply instead of a real moving target) correctly reads RPM = 0 — only an actual toggling signal produces nonzero pulses; this is expected behavior, not a bug.
+
+.. START:section:0:6
+
+5. Frame/Protocol Encoding — Temp/RPM Alternation
+=================================================
+
+.. END:section:0:6
+
+The 32-byte fixed RAIL frame only carries three generic application fields (temp_i16, rtd_raw, fault byte), shared verbatim across every sibling node type. mms_1 uses the fault byte to distinguish two different frame kinds carried over that same generic payload:
+
+.. START:table:0:6:1
+
+.. csv-table::
+   :header: "Marker", "Value", "Meaning"
+   :align: center
+   :class: align-center
+
+   "MMS1_FAULT_OPEN_CIRCUIT", "0x01", "PT100 reading is not trustworthy (open-circuit-near-full-scale or an implausible computed temperature) — see Section 2.5. Always 0 on a normal reading, since there is no real hardware fault register backing this field (unlike senser_node’s MAX31865), so any nonzero value here is unambiguous."
+   "MMS1_FRAME_RPM_MARKER", "0x02", "This frame is an RPM report, not a temperature reading: temp_i16 is repurposed to carry RPM, rtd_raw is repurposed to carry the pulse count for that reporting window."
+
+.. END:table:0:6:1
+
+5.1 Alternation logic
+---------------------
+
+.. code-block:: c
+
+   static bool     s_send_temp_next = true;
+   static uint32_t s_last_rpm_tick  = 0;
+   ...
+   if (s_send_temp_next) {
+       // build PT100 temp/ADC frame:
+       //   val1 = temp_i16 (0.01 C), val2 = raw ADC code
+       //   fault_byte = MMS1_FAULT_OPEN_CIRCUIT or 0
+   } else {
+       // build RPM frame:
+       //   val1 = rpm, val2 = pulse_count
+       //   fault_byte = MMS1_FRAME_RPM_MARKER
+   }
+   s_send_temp_next = !s_send_temp_next;
+   proto_build_sensor_data(tx_frame, PROTO_HUB_ADDR, val1, val2, fault_byte, app_seq);
+
+This mirrors the identical temp/RPM alternation pattern used by sibling project senser_node, and exists so each frame type "keeps its own turn on the single frame-in-flight TX slot" — since only one frame can be in flight (awaiting ACK) at a time. With a periodic TX interval of 1000 ms and strict 1:1 alternation, each sensor type effectively reports once every 2 seconds.
+
+RPM elapsed-time math for each RPM frame: elapsed_ms = time since the last RPM frame was built (via sleeptimer ticks), pulse_count = accumulated pulses since then, rpm = proximity_pulses_to_rpm(pulse_count, elapsed_ms).
+
+.. START:section:0:7
+
+6. Commands Accepted From Hub
+=============================
+
+.. END:section:0:7
+
+.. START:table:0:7:0
+
+.. csv-table::
+   :header: "CMD type", "Value", "Fields", "Behavior"
+   :align: center
+   :class: align-center
+
+   "PROTO_CMD_MOTOR_SPEED", "0x02", "dir = speed level (0–4)", "Continuous run: maps dir to a period_us/direction per the table in Section 3.7, then calls drv8825_start_continuous() (non-blocking, runs until replaced) or stops + resets DIR to CW."
+   "PROTO_CMD_MOTOR_MOVE", "0x01", "dir = direction (0=CW, else CCW), steps = fixed count", "Fixed-count move via the BLOCKING drv8825_move_steps() API — a large step count will stall the main loop (and radio servicing) for its full duration, unlike MOTOR_SPEED’s non-blocking continuous run."
+
+.. END:table:0:7:0
+
+.. START:note:0:7:1
+
+.. note::
+
+   the shared protocol_stack.h header comment for PROTO_CMD_MOTOR_SPEED still says "dir=speed_level(0-3)" — this is out of date; the current handler also supports dir=4 (reverse).
+
+.. END:note:0:7:1
+
+Both command types ACK first (if requested by the sender) before executing the motor action. A received CMD is buffered on RX and only actually executed once this node’s own uplink isn’t itself mid-ACK-wait — deferring execution avoids a CMD-ACK transmission colliding with an in-flight sensor-data ACK wait on this half-duplex radio. A newly-arrived CMD simply replaces any not-yet-drained pending one.
+
+.. START:section:0:8
+
+7. Main Loop Structure
+======================
+
+.. END:section:0:8
+
+| app_init();
+| while (1) {
+|   sl_main_process_action();   // SDK component housekeeping
+|   app_process_action();       // application logic
+|   sl_power_manager_sleep();   // if the power-manager catalog is present
+| }
+
+Inside app_process_action(), each tick:
+
+.. START:list:0:8:2
+
+.. LIST_META: {"type": "bullet", "head": "", "items": ["drv8825_service() is called first, unconditionally, every tick — non-blocking, only fires a STEP pulse if period_us has elapsed, so it is always safe to call regardless of radio state.", "RAIL interrupt flags (packet received/sent, RX/TX/calibration error) are translated into state-machine states.", "The transport-layer retransmit timer is polled every tick, and the connection-status LED is synced if the connection state changed.", "State dispatch: S_PACKET_RECEIVED drains all completed RX packets through the protocol pipeline, handling ACKs and buffering CMD frames; S_PACKET_SENT/S_RX_PACKET_ERROR/S_TX_PACKET_ERROR/S_CALIBRATION_ERROR log and return to idle; S_IDLE first drains any buffered CMD (if the radio isn’t ACK-waiting), else sends the next alternating temp/RPM frame if one is due."]}
+
+- drv8825_service() is called first, unconditionally, every tick — non-blocking, only fires a STEP pulse if period_us has elapsed, so it is always safe to call regardless of radio state.
+- RAIL interrupt flags (packet received/sent, RX/TX/calibration error) are translated into state-machine states.
+- The transport-layer retransmit timer is polled every tick, and the connection-status LED is synced if the connection state changed.
+- State dispatch: S_PACKET_RECEIVED drains all completed RX packets through the protocol pipeline, handling ACKs and buffering CMD frames; S_PACKET_SENT/S_RX_PACKET_ERROR/S_TX_PACKET_ERROR/S_CALIBRATION_ERROR log and return to idle; S_IDLE first drains any buffered CMD (if the radio isn’t ACK-waiting), else sends the next alternating temp/RPM frame if one is due.
+
+.. END:list:0:8:2
+
+.. START:section:0:9
+
+8. Notable Gotchas, Design Decisions & Documentation Issues
+===========================================================
+
+.. END:section:0:9
+
+8.1 Genuine hardware/firmware lessons (worth keeping in mind for future work)
+-----------------------------------------------------------------------------
+
+.. START:list:0:9:1
+
+.. LIST_META: {"type": "bullet", "head": "", "items": ["IADC ABUS gotcha (Section 2.3): any future EFR32 IADC work on a GPIO input must manually configure GPIO->ABUSALLOC — the SDK driver never does this itself, and the failure mode (silent ~0 reading) looks exactly like a wiring fault.", "DRV8825 pin-selection saga (Section 3.2): this custom board’s own header/silkscreen pin labels did not reliably match the real EFR32 port/pin names on more than one attempt — always verify with a multimeter (clean steady 0V/VDD = actually driven; a wandering/touch-sensitive mid-rail value like ~0.5–1.2V = floating/wrong pin) rather than trusting a board label.", "DWT-timing fix (Section 3.4): a clock-frequency assumption baked into a NOP-count delay loop was silently wrong (39 MHz actual vs. 38.4 MHz assumed) — measuring real elapsed CPU cycles against the live SystemCoreClock is both more accurate and immune to future clock-config changes.", "Proximity glitch-confirmation (Section 4.3): motor driver current-chopping and switching noise can couple onto a nearby high-impedance sensor line and defeat a simple time-since-last-pulse debounce; confirming the signal stays in its active state for a short settle time after the triggering edge is a general-purpose fix for this class of problem."]}
+
+- IADC ABUS gotcha (Section 2.3): any future EFR32 IADC work on a GPIO input must manually configure GPIO->ABUSALLOC — the SDK driver never does this itself, and the failure mode (silent ~0 reading) looks exactly like a wiring fault.
+- DRV8825 pin-selection saga (Section 3.2): this custom board’s own header/silkscreen pin labels did not reliably match the real EFR32 port/pin names on more than one attempt — always verify with a multimeter (clean steady 0V/VDD = actually driven; a wandering/touch-sensitive mid-rail value like ~0.5–1.2V = floating/wrong pin) rather than trusting a board label.
+- DWT-timing fix (Section 3.4): a clock-frequency assumption baked into a NOP-count delay loop was silently wrong (39 MHz actual vs. 38.4 MHz assumed) — measuring real elapsed CPU cycles against the live SystemCoreClock is both more accurate and immune to future clock-config changes.
+- Proximity glitch-confirmation (Section 4.3): motor driver current-chopping and switching noise can couple onto a nearby high-impedance sensor line and defeat a simple time-since-last-pulse debounce; confirming the signal stays in its active state for a short settle time after the triggering edge is a general-purpose fix for this class of problem.
+
+.. END:list:0:9:1
+
+8.2 Documentation inconsistencies found directly in the source (not functional bugs, but worth fixing)
+------------------------------------------------------------------------------------------------------
+
+.. START:list:0:9:3
+
+.. LIST_META: {"type": "bullet", "head": "", "items": ["app_init.c contains a stale comment reading \"Initialize DRV8825 stepper motor driver (STEP=PB11, DIR=PB12)\" — left over from the abandoned PB11/PB12 pin choice; the actual, working pins are PD1 (STEP) / PD0 (DIR).", "proximity.c’s file-header comment claims the sensor pin is \"PB02 (freed up from the debug console)\" — the actual pin, used consistently everywhere else in the file and in proximity.h, is PA6.", "protocol_stack.h’s comment for PROTO_CMD_MOTOR_SPEED says \"dir=speed_level(0-3)\" but the current handler also accepts dir=4 for reverse.", "readme.md is entirely unmodified generic Silicon Labs \"Simple TRX\" sample boilerplate and does not describe any of this project’s actual sensors, motor, or protocol — should not be used as a reference."]}
+
+- app_init.c contains a stale comment reading "Initialize DRV8825 stepper motor driver (STEP=PB11, DIR=PB12)" — left over from the abandoned PB11/PB12 pin choice; the actual, working pins are PD1 (STEP) / PD0 (DIR).
+- proximity.c’s file-header comment claims the sensor pin is "PB02 (freed up from the debug console)" — the actual pin, used consistently everywhere else in the file and in proximity.h, is PA6.
+- protocol_stack.h’s comment for PROTO_CMD_MOTOR_SPEED says "dir=speed_level(0-3)" but the current handler also accepts dir=4 for reverse.
+- readme.md is entirely unmodified generic Silicon Labs "Simple TRX" sample boilerplate and does not describe any of this project’s actual sensors, motor, or protocol — should not be used as a reference.
+
+.. END:list:0:9:3
+
+8.3 Other design notes
+----------------------
+
+.. START:list:0:9:5
+
+.. LIST_META: {"type": "bullet", "head": "", "items": ["BTN0 (PA9) handling is intentionally disabled in app_process.c — the code comment explains it \"is not wired to a real button on this board and was firing continuously, flooding the console with repeated TX attempts,\" so the handler body is compiled out to keep the CLI usable.", "PROTO_CMD_MOTOR_MOVE still uses the blocking drv8825_move_steps() API, unlike PROTO_CMD_MOTOR_SPEED’s non-blocking continuous-run path — a MOTOR_MOVE command with a large step count will stall RAIL servicing for its full duration. This is acceptable for the small/occasional moves MOTOR_MOVE is used for today, but would need to move to the same non-blocking approach if larger moves become common."]}
+
+- BTN0 (PA9) handling is intentionally disabled in app_process.c — the code comment explains it "is not wired to a real button on this board and was firing continuously, flooding the console with repeated TX attempts," so the handler body is compiled out to keep the CLI usable.
+- PROTO_CMD_MOTOR_MOVE still uses the blocking drv8825_move_steps() API, unlike PROTO_CMD_MOTOR_SPEED’s non-blocking continuous-run path — a MOTOR_MOVE command with a large step count will stall RAIL servicing for its full duration. This is acceptable for the small/occasional moves MOTOR_MOVE is used for today, but would need to move to the same non-blocking approach if larger moves become common.
+
+.. END:list:0:9:5
+
+.. START:section:0:10
+
+9. File Inventory
+=================
+
+.. END:section:0:10
+
+9.1 mms_1-specific files
+------------------------
+
+.. START:table:0:10:1
+
+.. csv-table::
+   :header: "File", "Purpose"
+   :align: center
+   :class: align-center
+
+   "adc.h / adc.c", "IADC0 driver: single-ended PA8 read (ABUS-routed, VDD-referenced, 16-sample averaged) for the PT100 divider, plus an internal Avdd/4 self-test channel for wiring-vs-software fault isolation."
+   "drv8825.h / drv8825.c", "DRV8825 stepper driver: STEP=PD1/DIR=PD0 GPIO control, DWT-cycle-counter delay_us(), blocking step/move APIs, and the non-blocking continuous-run API (start_continuous/stop_continuous/service)."
+   "proximity.h / proximity.c", "ILD213T inductive proximity sensor on PA6: falling-edge interrupt pulse counting, ms-based debounce, DWT-based glitch confirmation, pulses-to-RPM conversion."
+   "app_init.h / app_init.c", "App bring-up: sets node address 0x0006, calls proto_init(), adc_init(), drv8825_init(), proximity_init(), starts RX and the periodic sensor-data timer, prints the startup banner."
+   "app_process.h / app_process.c", "Core application state machine: PT100 formula + fault detection, temp/RPM frame alternation, motor command dispatch (process_pending_cmd), RAIL event callback, disabled button callback."
+   "app_cli.c", "CLI command handlers: info, send, receive, and the custom ""adc"" command (prints PA8 raw/mV plus the Avdd/4 self-test reading)."
+   "app_layer.h / app_layer.c", "Application-layer framing: connection-status LEDs (PC5 green / PC6 red), CoAP frame builders, and RX decode/dispatch. Shared-pattern file, but holds this node’s specific LED pins and frame field mapping."
+   "main.c", "Standard SDK-generated main(): sl_main_init() → app_init() → superloop of sl_main_process_action() + app_process_action()."
+
+.. END:table:0:10:1
+
+9.2 Shared protocol-stack files (identical in kind across all sibling nodes)
+----------------------------------------------------------------------------
+
+protocol_stack.c/h (frame layout, CoAP constants, PAN ID/hub address, proto_init() bootstrap), mac_layer.c/h (CRC-16, address/PAN filtering), net_layer.c/h (sequence counting, duplicate detection), trp_layer.c/h (ACK/retransmit state machine), sec_layer.c/h (software AES-128-CCM). Each project keeps its own copy rather than sharing a library, but the design is identical everywhere.
+
+9.3 Project/configuration files
+-------------------------------
+
+.. START:table:0:10:5
+
+.. csv-table::
+   :header: "File", "Purpose"
+   :align: center
+   :class: align-center
+
+   "mms_1.slcp / mms_1.slps", "Simplicity Studio project/component configuration: part number, SDK version, installed components, CLI command registration, toolchain settings."
+   "readme.md", "Unmodified generic Silicon Labs Simple-TRX example readme — stale, does not describe this project (see Section 8.2)."
+   "mms_1.pintool", "Simplicity Studio pin-tool graphical configuration state."
+   "config/sl_clock_manager_oscillator_config.h", "Clock source configuration — confirms the actual HFXO frequency is 39 MHz, relevant to the DWT-timing fix in Section 3.4."
+
+.. END:table:0:10:5

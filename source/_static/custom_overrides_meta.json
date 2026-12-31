@@ -1,0 +1,27 @@
+{
+  "generated_at": "2026-12-30 21:39:09",
+  "theme": "sphinx_rtd_theme",
+  "customizations": {
+    "source_hide": "1",
+    "dark_enable": "1",
+    "code_copy": "1",
+    "code_commands": "0",
+    "code_wrap": "1",
+    "share_enable": "1",
+    "reading_progress": "0",
+    "reading_color": "#0d9488",
+    "reading_top": "1",
+    "page_width_width": "100%",
+    "footer_copyright": "1",
+    "footer_credit": "0",
+    "footer_year": "2026",
+    "footer_owner": "PHYTEC",
+    "hideable_sidebar": "1",
+    "hideable_toggle_shape": "rounded",
+    "hideable_toggle_size": "34",
+    "hideable_toggle_color": "#99c1f1",
+    "animations_enable": "1",
+    "animations_speed": "normal",
+    "animations_sidebar_hover": "1"
+  }
+}

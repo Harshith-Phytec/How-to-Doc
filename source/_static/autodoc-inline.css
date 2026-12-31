@@ -1,0 +1,43 @@
+body span.adfmt-bx00635e{font-weight:700!important;color:#00635e!important;}
+body span.adfmt-bx142e40{font-weight:700!important;color:#142e40!important;}
+body span.adfmt-bx164e63{font-weight:700!important;color:#164e63!important;}
+body span.adfmt-bx17324d{font-weight:700!important;color:#17324d!important;}
+body span.adfmt-bx173a5e{font-weight:700!important;color:#173a5e!important;}
+body span.adfmt-bx23384b{font-weight:700!important;color:#23384b!important;}
+body span.adfmt-bx246a8d{font-weight:700!important;color:#246a8d!important;}
+body span.adfmt-bx263942{font-weight:700!important;color:#263942!important;}
+body span.adfmt-bx4f81bd{font-weight:700!important;color:#4f81bd!important;}
+body span.adfmt-bxffffff{font-weight:700!important;color:#ffffff!important;}
+body span.adfmt-ix{font-style:italic!important;}
+body span.adfmt-ix087f8c{font-style:italic!important;color:#087f8c!important;}
+body span.adfmt-ix4f81bd{font-style:italic!important;color:#4f81bd!important;}
+body span.adfmt-ix506070{font-style:italic!important;color:#506070!important;}
+body span.adfmt-x087f8c{color:#087f8c!important;}
+body span.adfmt-x142e40{color:#142e40!important;}
+body span.adfmt-x17354a{color:#17354a!important;}
+body span.adfmt-x193744{color:#193744!important;}
+body span.adfmt-x193a4e{color:#193a4e!important;}
+body span.adfmt-x233746{color:#233746!important;}
+body span.adfmt-x23384b{color:#23384b!important;}
+body span.adfmt-x263942{color:#263942!important;}
+body span.adfmt-x283744{color:#283744!important;}
+body span.adfmt-x445d70{color:#445d70!important;}
+@media screen {
+  html.spx-dark body span[class*="adfmt-"],
+  html[data-theme="dark"] body span[class*="adfmt-"],
+  body[data-theme="dark"] span[class*="adfmt-"] {
+    color: inherit !important;
+  }
+}
+@media screen and (prefers-color-scheme: dark) {
+  html:where(:not(.spx-light)) body[data-theme="auto"] span[class*="adfmt-"] {
+    color: inherit !important;
+  }
+}
+html body :is(a, nav, .wy-menu-vertical, .wy-breadcrumbs, .sphinxsidebar,
+    .sidebar-tree, .bd-sidebar, .md-sidebar, .admonition-title) span[class*="adfmt-"] {
+  color: inherit !important;
+  font-weight: inherit !important;
+  font-style: inherit !important;
+  text-decoration: inherit !important;
+}
